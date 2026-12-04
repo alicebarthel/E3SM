@@ -190,27 +190,26 @@ class FrazilMelt {
       // 2. we calculate the (mass- and energy-conserving) ocean layer evolution
       // ... how much (pure) ice does this layer melt?
 
+      // Potential-enthalpy (polynomial) equilibrium, consistent with formation
       const double SA_d = static_cast<double>(AbsSalinity);
       const double CT_d = static_cast<double>(ConservTemp);
       // Preserve the original Real-precision conversion to GSW's dbar input.
-      const double PPa_d    = static_cast<double>(Pressure * Pa2Db) * 1.0e4;
-      const double WIhIn_d  = static_cast<double>(NewLayerIceFraction);
-      const double Pt0Ice_d = Teos10Eos::calcPtFromPotEnthalpyIcePoly(
-          static_cast<double>(PotEnthalpyIce));
-      const double TIce_d = Teos10Eos::calcTFromPt0Ice(Pt0Ice_d, PPa_d);
-      double SANew_d      = SA_d;
-      double CTNew_d      = CT_d;
-      double WIhOut_d     = WIhIn_d;
+      const double PPa_d   = static_cast<double>(Pressure * Pa2Db) * 1.0e4;
+      const double WIhIn_d = static_cast<double>(NewLayerIceFraction);
+      double SANew_d       = SA_d;
+      double CTNew_d       = CT_d;
+      double WIhOut_d      = WIhIn_d;
 
-      Teos10Eos::calcMeltingIceIntoSeawater(SA_d, CT_d, PPa_d, WIhIn_d, TIce_d,
-                                            SANew_d, CTNew_d, WIhOut_d);
+      Teos10Eos::calcMeltingIceIntoSeawaterPotentialPoly(
+          SA_d, CT_d, PPa_d, WIhIn_d, static_cast<double>(PotEnthalpyIce),
+          SANew_d, CTNew_d, WIhOut_d);
 
-      // GSW marks all three of its failure exits with the same sentinel. The
-      // ct < ctf exit is reachable in normal operation because the caller
-      // gates melt on the polynomial freezing point while GSW uses the exact
-      // one; at that point there is no melt energy available anyway.
+      // GSW marks all its failure exits with the same sentinel. The caller
+      // gates melt on the same freezing polynomial, so the ct < ctf exit is
+      // only reached through rounding of the Real-precision gate, when there
+      // is no melt energy available anyway.
       if (WIhOut_d > Teos10Eos::GswErrorLimit) {
-         constexpr Real FreezingTol = 1.0e-3_Real;
+         constexpr Real FreezingTol = 1.0e-5_Real;
          if (ConservTemp - CtFreezing < FreezingTol) {
             HTend = 0.0_Real;
             TTend = 0.0_Real;

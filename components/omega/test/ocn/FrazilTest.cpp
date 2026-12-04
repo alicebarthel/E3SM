@@ -621,7 +621,9 @@ void testFrazilMeltMassLimit() {
             ExpectedFraction, HTend, TTend, STend);
 }
 
-// Compare device melt tendencies and reservoirs with GSW near freezing.
+// Compare device melt tendencies and reservoirs near freezing with the GSW
+// potential-enthalpy polynomial equilibrium, and bound the difference from the
+// exact GSW melt (gsw_melting_ice_into_seawater).
 void testFrazilMeltNearFreezing() {
    constexpr int N         = 4;
    const Real Sa           = 35.0_Real;
@@ -635,12 +637,11 @@ void testFrazilMeltNearFreezing() {
    const Real IceEnergy    = Ice * gsw_pot_enthalpy_from_pt_ice_poly(-2.0);
    const double Pdbar      = static_cast<double>(Pressure * Pa2Db);
    const Real CtFreeze     = gsw_ct_freezing_poly(Sa, Pdbar, 0.0);
-   const Real CtExact      = gsw_ct_freezing(Sa, Pdbar, 0.0);
    const Real Offsets[N]   = {1e-8_Real, 1e-4_Real, 1e-3_Real, 0.5_Real};
    Kokkos::View<Real *> Temperatures("FrazilNearFreezingTemperature", N);
    auto TemperaturesHost = Kokkos::create_mirror_view(Temperatures);
    for (int I = 0; I < N; ++I)
-      TemperaturesHost(I) = std::max(CtFreeze, CtExact) + Offsets[I];
+      TemperaturesHost(I) = CtFreeze + Offsets[I];
    Kokkos::deep_copy(Temperatures, TemperaturesHost);
 
    FrazilMelt Melt;
@@ -667,19 +668,43 @@ void testFrazilMeltNearFreezing() {
           Results(I, 6) = TTend;
           Results(I, 7) = STend;
        });
-   auto ResultsHost       = createHostMirrorCopy(Results);
-   const Real IceFraction = Ice / (Thickness + Ice);
-   const double PtIce     = gsw_pt_from_pot_enthalpy_ice_poly(IceEnergy / Ice);
-   const double TIce      = gsw_t_from_pt0_ice(PtIce, Pdbar);
+   auto ResultsHost         = createHostMirrorCopy(Results);
+   const double IceFraction = Ice / (Thickness + Ice);
+   const double HPotIce     = IceEnergy / Ice;
+   const double PtIce       = gsw_pt_from_pot_enthalpy_ice_poly(HPotIce);
+   const double TIce        = gsw_t_from_pt0_ice(PtIce, Pdbar);
+   // Allowed difference in final ice fraction between the potential-enthalpy
+   // polynomial melt and the exact (in-situ enthalpy) GSW melt
+   constexpr double ExactTol = 1.0e-3;
    const double Tol =
        std::max(1e-9, 32.0 * std::numeric_limits<Real>::epsilon());
    for (int I = 0; I < N; ++I) {
+      const double Ct = TemperaturesHost(I);
       double SaOut, CtOut, IceFractionOut;
-      gsw_melting_ice_into_seawater(Sa, TemperaturesHost(I), Pdbar, IceFraction,
-                                    TIce, &SaOut, &CtOut, &IceFractionOut);
+      gsw_frazil_properties_potential_poly(
+          (1.0 - IceFraction) * Sa,
+          (1.0 - IceFraction) * Teos10Eos::GswCp0 * Ct + IceFraction * HPotIce,
+          Pdbar, &SaOut, &CtOut, &IceFractionOut);
       if (IceFractionOut > GSW_ERROR_LIMIT)
          ABORT_ERROR("FrazilMeltNearFreezing: GSW returned invalid state {}",
                      I);
+      double SaExact, CtExact, IceFractionExact;
+      gsw_melting_ice_into_seawater(Sa, Ct, Pdbar, IceFraction, TIce, &SaExact,
+                                    &CtExact, &IceFractionExact);
+      if (IceFractionExact > GSW_ERROR_LIMIT) {
+         LOG_INFO("FrazilMeltNearFreezing: state {} is below the exact GSW "
+                  "freezing point; no exact comparison",
+                  I);
+      } else {
+         const double Diff = std::abs(IceFractionOut - IceFractionExact);
+         LOG_INFO("FrazilMeltNearFreezing: state {}, final ice fraction "
+                  "polynomial {} exact {} (difference {:.3g})",
+                  I, IceFractionOut, IceFractionExact, Diff);
+         if (Diff > ExactTol)
+            ABORT_ERROR("FrazilMeltNearFreezing: state {} differs from exact "
+                        "GSW melt by {} in final ice fraction",
+                        I, Diff);
+      }
       const Real Melted =
           std::max(0.0_Real,
                    Ice - static_cast<Real>(IceFractionOut) * (Thickness + Ice));

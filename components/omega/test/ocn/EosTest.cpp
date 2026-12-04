@@ -1959,6 +1959,76 @@ void checkValueGswcFrazilPropertiesPotentialPoly() {
    }
 }
 
+/// Compare the potential-enthalpy polynomial melt with its GSW composition:
+/// gsw_ct_freezing_poly and gsw_pot_enthalpy_ice_freezing_poly validity checks
+/// followed by gsw_frazil_properties_potential_poly of the bulk state.
+void checkValueGswcMeltingIcePotentialPoly() {
+   const double Salinities[]   = {0.0, 5.0, 35.0, 60.0};
+   const double CtOffsets[]    = {-0.1, 1.0e-6, 0.01, 2.0, 15.0};
+   const double Pressures[]    = {0.0, 1.0e5, 1.0e6, 1.0e7};
+   const double IceFractions[] = {0.0, 0.01, 0.25};
+   // Ice potential enthalpy offsets from ice at the fresh-water freezing
+   // point; the positive offset is the warm-ice invalid case
+   const double IceOffsets[] = {-5000.0, 10.0};
+   constexpr int N           = 4 * 5 * 4 * 3 * 2;
+   Kokkos::View<double **> Input("MeltPotPolyInput", N, 5);
+   Kokkos::View<double **> Result("MeltPotPolyResult", N, 3);
+   auto InputHost = Kokkos::create_mirror_view(Input);
+   int I          = 0;
+   for (double Sa : Salinities)
+      for (double Offset : CtOffsets)
+         for (double P : Pressures)
+            for (double W : IceFractions)
+               for (double IceOffset : IceOffsets) {
+                  const double Pdbar = P * 1.0e-4;
+                  InputHost(I, 0)    = Sa;
+                  InputHost(I, 1) =
+                      gsw_ct_freezing_poly(Sa, Pdbar, 0.0) + Offset;
+                  InputHost(I, 2) = P;
+                  InputHost(I, 3) = W;
+                  InputHost(I, 4) =
+                      gsw_pot_enthalpy_ice_freezing_poly(0.0, Pdbar) +
+                      IceOffset;
+                  ++I;
+               }
+   Kokkos::deep_copy(Input, InputHost);
+   Kokkos::parallel_for(
+       "MeltPotPoly", N, KOKKOS_LAMBDA(int J) {
+          double S, T, W;
+          Teos10Eos::calcMeltingIceIntoSeawaterPotentialPoly(
+              Input(J, 0), Input(J, 1), Input(J, 2), Input(J, 3), Input(J, 4),
+              S, T, W);
+          Result(J, 0) = S;
+          Result(J, 1) = T;
+          Result(J, 2) = W;
+       });
+   auto ResultHost =
+       Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), Result);
+   for (I = 0; I < N; ++I) {
+      const double Sa    = InputHost(I, 0);
+      const double Ct    = InputHost(I, 1);
+      const double Pdbar = InputHost(I, 2) * 1.0e-4;
+      const double W     = InputHost(I, 3);
+      const double HIce  = InputHost(I, 4);
+      double Expected[3];
+      if (Ct < gsw_ct_freezing_poly(Sa, Pdbar, 0.0) ||
+          HIce > gsw_pot_enthalpy_ice_freezing_poly(0.0, Pdbar)) {
+         Expected[0] = Expected[1] = Expected[2] = GSW_INVALID_VALUE;
+      } else {
+         gsw_frazil_properties_potential_poly(
+             (1.0 - W) * Sa, (1.0 - W) * Teos10Eos::GswCp0 * Ct + W * HIce,
+             Pdbar, &Expected[0], &Expected[1], &Expected[2]);
+      }
+      for (int J = 0; J < 3; ++J) {
+         if (!matchesGswOutput(ResultHost(I, J), Expected[J], 1e-9)) {
+            ABORT_ERROR("Polynomial melt differs from GSW at state {}, output "
+                        "{}: {} expected {}",
+                        I, J, ResultHost(I, J), Expected[J]);
+         }
+      }
+   }
+}
+
 /// Compare exact enthalpy inversion and frazil and melt equilibria with GSW.
 void checkValueGswcFrazilExact() {
    const double Salinities[] = {0.0, 5.0, 35.0, 60.0};
@@ -2161,6 +2231,7 @@ void eosTest(const std::string &MeshFile = "OmegaMesh.nc") {
    checkValueGswcIceProperties();
    checkValueGswcFreezingExact();
    checkValueGswcFrazilPropertiesPotentialPoly();
+   checkValueGswcMeltingIcePotentialPoly();
    checkValueGswcFrazilExact();
    checkValueGswcSpecVolDerivs();
    checkFiniteDiffSpecVolDerivs();

@@ -1277,6 +1277,30 @@ class Teos10Eos {
          SaFinal = CtFinal = WIceFinal = GswInvalidValue;
    }
 
+   /// Equilibrium after ice melts into seawater, as in
+   /// calcMeltingIceIntoSeawater but conserving potential enthalpy and using
+   /// the GSW polynomials (gsw_frazil_properties_potential_poly). Ice enters
+   /// as its potential enthalpy HPotIce [J/kg] and mass fraction WIce;
+   /// pressure P is in Pa. Invalid inputs (seawater below the polynomial
+   /// freezing CT, or ice warmer than ice at the fresh-water freezing point)
+   /// return GswInvalidValue in all three outputs.
+   static KOKKOS_FUNCTION void calcMeltingIceIntoSeawaterPotentialPoly(
+       double Sa, double Ct, double P, double WIce, double HPotIce,
+       double &SaFinal, double &CtFinal, double &WIceFinal) {
+      const double Pdbar = P * 1.0e-4;
+      double CtFreeze, HIceFreeze, SaDeriv;
+      calcFrazilFreezingPoly(Sa, Pdbar, false, CtFreeze, SaDeriv);
+      calcFrazilFreezingPoly(0.0, Pdbar, true, HIceFreeze, SaDeriv);
+      if (Ct < CtFreeze || HPotIce > HIceFreeze) {
+         SaFinal = CtFinal = WIceFinal = GswInvalidValue;
+         return;
+      }
+      const double SaBulk = (1.0 - WIce) * Sa;
+      const double HBulk  = (1.0 - WIce) * GswCp0 * Ct + WIce * HPotIce;
+      calcFrazilPropertiesPotentialPoly(SaBulk, HBulk, P, SaFinal, CtFinal,
+                                        WIceFinal);
+   }
+
  private:
    static KOKKOS_FUNCTION double calcGibbsSaltPart(double Sa, double T,
                                                    double P) {
